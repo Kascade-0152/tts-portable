@@ -1,0 +1,16 @@
+# --- 模型 / 输出 / 缓存 ---
+models/
+output/
+cache/
+*.gguf
+*.mp3
+*.wav
+*.safetensors
+
+# --- 二进制（发行包 zip 提供；源码可自行从 speech.cpp release 获取）---
+bin/
+
+# --- Python 环境 ---
+.venv/
+__pycache__/
+*.pyc
