@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TTS · 三模式</title>
+<style>
+  :root { --bg:#fafafa; --card:#fff; --ink:#111; --muted:#6b7280; --line:#e5e7eb; --accent:#111; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:40px 20px 80px; }
+  h1 { font-size:20px; font-weight:600; margin:0 0 4px; letter-spacing:.5px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:26px; min-height:1.2em; }
+  .seg { display:flex; background:#ececec; border-radius:10px; padding:3px; gap:3px; margin-bottom:20px; }
+  .seg button { flex:1; border:0; background:transparent; padding:9px 0; border-radius:8px; font:inherit; color:var(--muted); cursor:pointer; transition:.15s; }
+  .seg button.on { background:#fff; color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.08); font-weight:600; }
+  .seg button:disabled { opacity:.35; cursor:not-allowed; }
+  textarea { width:100%; min-height:120px; resize:vertical; border:1px solid var(--line); border-radius:12px; padding:14px; font:inherit; background:var(--card); outline:none; }
+  textarea:focus, select:focus, input:focus { border-color:#bdbdbd; }
+  .row { display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; }
+  select, input { border:1px solid var(--line); border-radius:10px; padding:9px 10px; font:inherit; background:var(--card); outline:none; }
+  .grow { flex:1; min-width:140px; }
+  #go { width:100%; margin-top:16px; padding:12px; border:0; border-radius:12px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  #go:disabled { opacity:.4; cursor:default; }
+  .card { margin-top:22px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; display:none; }
+  .card.show { display:block; }
+  audio { width:100%; }
+  .meta { color:var(--muted); font-size:12.5px; margin-top:8px; display:flex; gap:14px; flex-wrap:wrap; align-items:center; }
+  .dl { margin-left:auto; text-decoration:none; color:var(--ink); font-weight:600; }
+  .err { color:#b91c1c; font-size:13px; margin-top:14px; white-space:pre-wrap; }
+  .hint { color:var(--muted); font-size:12px; margin-top:26px; }
+  .hist { margin-top:26px; }
+  .hist h2 { font-size:13px; color:var(--muted); font-weight:600; margin:0 0 6px; }
+  .item { display:flex; align-items:center; gap:10px; padding:9px 0; border-top:1px solid var(--line); font-size:13px; }
+  .item .k { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .item audio { width:200px; height:32px; }
+  .item a { color:var(--muted); text-decoration:none; font-weight:600; }
+  details.api { margin-top:26px; border:1px solid var(--line); border-radius:12px; padding:10px 14px; background:var(--card); }
+  details.api summary { cursor:pointer; color:var(--muted); font-size:13px; }
+  details.api pre { font-size:12px; overflow:auto; margin:10px 0 2px; line-height:1.7; }
+</style>
+</head>
+<body>
+<main>
+  <h1>语音合成</h1>
+  <div class="sub" id="sub">加载中…</div>
+
+  <div class="seg" id="modes"></div>
+
+  <textarea id="text" placeholder="输入要朗读的文字…（Ctrl+Enter 生成）"></textarea>
+  <div class="row">
+    <select id="voice" class="grow"></select>
+    <select id="lang"></select>
+    <input id="instruct" class="grow" placeholder="语气/风格（可选），如：用开心的语气说">
+    <input id="seed" type="number" placeholder="种子(可选)" style="width:110px">
+  </div>
+  <button id="go">生成 MP3</button>
+  <div class="err" id="err"></div>
+
+  <div class="card" id="result">
+    <audio id="player" controls></audio>
+    <div class="meta">
+      <span id="m1"></span><span id="m2"></span><span id="m3"></span>
+      <a class="dl" id="dl" download>下载 MP3</a>
+    </div>
+  </div>
+
+  <div class="hist" id="hist" style="display:none"><h2>最近生成</h2><div id="histList"></div></div>
+
+  <details class="api">
+    <summary>API（给其他软件调用）</summary>
+    <pre>GET  /api/tts?text=你好&amp;mode=openvino&amp;voice=serena&amp;lang=zh                     → audio/mpeg 字节
+POST /api/tts            {"text":"你好","mode":"vulkan","voice":"nova"}             → JSON（含 url）
+POST /api/tts?response=audio  {"text":"你好","format":"mp3","mode":"npu"}          → audio/mpeg 字节
+POST /v1/audio/speech    {"model":"qwen3-tts-openvino","input":"你好","voice":"nova","response_format":"mp3"}   ← OpenAI 兼容
+GET  /v1/models   ·   GET /api/info   ·   响应头 X-Engine / X-Duration-S / X-Time-S / X-RTF</pre>
+  </details>
+  <div class="hint">三种模式：核显 OpenVINO（最快）· 核显 Vulkan（speech.cpp）· NPU。服务只监听 127.0.0.1，支持 CORS。</div>
+</main>
+<script>
+let MODES = [], cur = null;
+const $ = s => document.querySelector(s);
+async function init() {
+  const r = await (await fetch('/api/info')).json();
+  MODES = r.modes || [];
+  const seg = $('#modes'); seg.innerHTML = '';
+  for (const m of MODES) {
+    const b = document.createElement('button');
+    b.textContent = m.label; b.dataset.id = m.id; b.disabled = !m.available;
+    b.title = m.subtitle + (m.available ? '' : '（不可用）');
+    b.onclick = () => select(m.id);
+    seg.appendChild(b);
+  }
+  const first = MODES.find(m => m.available);
+  if (first) select(first.id);
+  else $('#sub').textContent = '没有可用模式（缺模型）';
+}
+function select(id) {
+  cur = MODES.find(m => m.id === id);
+  document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('on', b.dataset.id === id));
+  $('#sub').textContent = cur.subtitle;
+  const v = $('#voice'); v.innerHTML = '';
+  for (const o of cur.voices) {
+    const e = document.createElement('option'); e.value = o.id;
+    e.textContent = o.id + (o.desc ? ' · ' + o.desc : ''); v.appendChild(e);
+  }
+  const l = $('#lang'); l.innerHTML = '';
+  for (const o of cur.languages) {
+    const e = document.createElement('option'); e.value = o.id; e.textContent = o.label; l.appendChild(e);
+  }
+  l.value = cur.languages.some(x => x.id === 'auto') ? 'auto' : cur.languages[0].id;
+  for (const c of ['serena', 'vivian', 'af_heart']) {
+    if (cur.voices.some(x => x.id === c)) { v.value = c; break; }
+  }
+}
+async function go() {
+  const text = $('#text').value.trim();
+  if (!text || !cur) return;
+  $('#go').disabled = true; $('#go').textContent = '合成中…'; $('#err').textContent = '';
+  try {
+    const body = { text, mode: cur.id, voice: $('#voice').value, language: $('#lang').value,
+                   instruct: $('#instruct').value.trim(), seed: $('#seed').value };
+    const r = await (await fetch('/api/tts', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    })).json();
+    if (!r.ok) throw new Error(r.error || '失败');
+    $('#player').src = r.url + '?t=' + Date.now();
+    $('#dl').href = r.url; $('#dl').download = r.file;
+    $('#m1').textContent = r.duration_s + 's 音频';
+    $('#m2').textContent = '耗时 ' + r.time_s + 's（RTF ' + r.rtf + '）';
+    $('#m3').textContent = cur.label + ' · ' + r.voice;
+    $('#result').classList.add('show');
+    addHist(r, text);
+  } catch (e) { $('#err').textContent = String(e.message || e); }
+  $('#go').disabled = false; $('#go').textContent = '生成 MP3';
+}
+function addHist(r, text) {
+  $('#hist').style.display = 'block';
+  const d = document.createElement('div'); d.className = 'item';
+  const k = document.createElement('div'); k.className = 'k';
+  k.textContent = '[' + r.mode + '] ' + text.slice(0, 40);
+  const a = document.createElement('audio'); a.controls = true; a.src = r.url;
+  const dl = document.createElement('a'); dl.href = r.url; dl.download = r.file; dl.textContent = 'MP3';
+  d.append(k, a, dl); $('#histList').prepend(d);
+}
+$('#go').onclick = go;
+$('#text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(); });
+init().catch(e => { $('#sub').textContent = '加载失败: ' + e; });
+</script>
+</body>
+</html>
